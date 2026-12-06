@@ -1,93 +1,128 @@
 # LEI022 - Laboratório de Desenvolvimento de Software
-## TP3: Persistência e Relações na API (Ano letivo 2026/27)
+## TP4: Interface Web e Integração com a API REST (Ano letivo 2026/27)
 
 * **Estudante:** Tomás António
 * **Número de Estudante:** 240001360
+* **Domínio:** Gestão de Categorias e Itens de Inventário / Material
 
 ---
 
-## 1. Versão do Node.js e Tecnologias
+## 1. Tecnologias e Versões
 * **Node.js:** v23.8.0 (LTS)
+* **Frontend:** React + Vite
+* **Backend:** Node.js + Express
 * **Base de Dados:** PostgreSQL
 * **ORM:** Prisma
 
 ---
 
-## 2. Instruções de Instalação, Configuração e Execução
+## 2. Instruções de Instalação e Ordem de Arranque
 
-A partir da raiz do repositório, navegue para a pasta `backend/`:
+Siga rigorosamente a ordem de arranque: **Base de Dados → API REST (Backend) → Interface Web (Frontend)**.
 
-```bash
-cd backend
+### Passo 1: Arranque da Base de Dados (PostgreSQL)
+Certifique-se de que o servidor PostgreSQL está em execução localmente e que a base de dados definida na string de ligação se encontra criada.
 
-```
-Instale os pacotes necessários na pasta `backend/`:
+---
 
-```bash
-npm install
+### Passo 2: Configuração e Arranque do Backend (`API REST`)
 
-```
-Crie um ficheiro `.env` na pasta `backend/` com a string de ligação à sua base de dados PostgreSQL:
+1. Navegue para a pasta `backend/`:
+   ```bash
+   cd backend
+   ```
 
-```env
-DATABASE_URL="postgresql://postgres:Ips30354093@localhost:5432/TP-lei2022?schema=public"
+2. Instale as dependências:
+   ```bash
+   npm install
+   ```
 
-```
-Execute as migrações do Prisma para criar as tabelas necessárias:
+3. Crie o ficheiro `.env` na pasta `backend/` com a string de ligação à base de dados PostgreSQL:
+   ```env
+   DATABASE_URL="postgresql://postgres:Ips30354093@localhost:5432/TP-lei2022?schema=public"
+   ```
 
-```bash
-npx prisma migrate dev --name init
+4. Execute as migrações do Prisma:
+   ```bash
+   npx prisma migrate dev --name init
+   ```
 
-```
-Inicie o servidor na pasta `backend/`:
+5. Inicie o servidor Express:
+   ```bash
+   node server.js
+   ```
+   *(A API estará em execução por omissão em `http://localhost:3000`)*
 
-```bash
-node server.js
+---
 
-```
+### Passo 3: Configuração e Arranque do Frontend (`Interface React`)
 
-## 3. Comparação e Justificação Técnica
+1. Noutro terminal, a partir da raiz do repositório, navegue para a pasta `frontend/`:
+   ```bash
+   cd frontend
+   ```
 
-* Padrão de comunicação e direção do fluxo:
-REST: Segue o modelo tradicional de pedido-resposta baseado em recursos mapeados a múltiplos URLs e verbos HTTP (GET, POST, PUT, DELETE).
-GraphQL: Utilizou um único endpoint central (/graphql) onde o cliente envia pedidos em formato de grafos para obter exatamente os dados pretendidos numa única requisição.
+2. Instale as dependências:
+   ```bash
+   npm install
+   ```
 
-* Adequação ao requisito e aos clientes envolvidos:
-O GraphQL adequou-se perfeitamente a clientes móveis ou web que necessitem de flexibilidade para requisitar propriedades específicas sem sobrecarregar a rede com dados desnecessários.
+3. Crie o ficheiro `.env` na pasta `frontend/` (baseado no `.env.example`):
+   ```env
+   VITE_API_URL=http://localhost:3000
+   ```
 
-* Complexidade de implementação e operação:
-A implementação exigiu a definição de um schema rígido e resolvers em memória, sendo ligeiramente mais complexa de configurar inicialmente do que as rotas diretas do Express em REST.
+4. Inicie o servidor de desenvolvimento do Vite:
+   ```bash
+   npm run dev
+   ```
+   *(Aceda à aplicação através do endereço indicado no terminal, habitualmente `http://localhost:5173`)*
 
-* Tratamento de erros, validação e limitações relevantes:
-Em REST, os erros são mapeados diretamente para códigos de estado HTTP padronizados (ex: 400, 404).
-No GraphQL, a validação de argumentos e recursos inexistentes foi tratada nos resolvers através de exceções que devolvem mensagens estruturadas, embora o protocolo HTTP responda frequentemente com código 200.
+---
 
-* Vantagem e desvantagem no contexto do projeto:
-Vantagem: Eliminação do over-fetching, permitindo ao cliente pedir apenas o campo (name) de um item sem receber dados adjacentes desnecessários.
-Desvantagem: Maior complexidade na gestão de erros e na cache a nível de rede, visto que quase todas as interações passam obrigatoriamente por um único método e endpoint HTTP (POST /graphql).
+## 3. Descrição da Estrutura e Componentes da Interface
 
-* Relações e Persistência (TP3)
-O projeto evoluiu para uma arquitetura persistente baseada em PostgreSQL com o Prisma ORM. Foi modelada uma relação 1:N entre Category e Item (uma categoria possui múltiplos itens). A base de dados assegura a integridade referencial, restrições de unicidade e a persistência dos dados mesmo após reiniciar a aplicação.
+A interface foi estruturada em componentes modulares e reutilizáveis para garantir uma clara separação de responsabilidades:
 
-## 5. Testes Realizados (Pedido · Esperado · Obtido)
+* **Serviço API (`src/services/api.js`):** Centraliza todas as chamadas HTTP (`fetch`), mapeia a variável de ambiente `VITE_API_URL` e trata de forma unificada falhas de rede e respostas de erro da API REST.
+* **Página Principal (`src/pages/DashboardPage.jsx`):** Vista unificada que agrupa a navegação, área de pesquisa/filtragem, tabela de listagem de itens, painel de detalhe e formulários laterais.
+* **Formulário de Itens (`src/components/ItemForm.jsx`):** Suporta criação e edição de itens. Impede a edição do `id` e datas de criação/atualização no modo de edição. Inclui validação no cliente e prevenção de duplo envio.
+* **Formulário de Categorias (`src/components/CategoryForm.jsx`):** Permite adicionar novas categorias de forma independente, atualizando a lista e as opções disponíveis para os itens.
+* **Indicador de Estado (`src/components/StatusBanner.jsx`):** Gere visualmente os 4 estados fundamentais das requisições assíncronas: *loading* (carregamento), *sucesso* (com dados), *vazio* (sem resultados) e *erro* (com botão para tentar novamente).
+* **Modal de Confirmação (`src/components/ConfirmModal.jsx`):** Solicita confirmação explícita ao utilizador antes de disparar pedidos destrutivos (`DELETE`).
 
-| Pedido | Esperado | Obtido | Objetivo |
+---
+
+## 4. Tabela de Testes Realizados
+
+| Cenário / Pedido | Comportamento Esperado na Interface | Resultado Obtido | Estado / Código HTTP |
 | :--- | :--- | :--- | :--- |
-| `POST /api/categories` | `201 Created` | `201 Created` | Criar nova categoria |
-| `POST /api/categories (Duplicado)` | `409 Conflit` | `409 Conflit` | Validação de nome único de categoria |
-| `POST /api/items` | `201 Created` | `201 Created` | Criar item associado a uma categoria |
-| `GET /api/items` | `200 OK` | `200 OK` | Consultar itens com relação de categoria incluída |
-| `GET /api/items/999` | `404 Not Found` | `404 Not Found` | Recurso inexistente |
-| `POST /api/items (categoria inválida)` | `400 Bad Request` | `400 Bad Request` | Validação de chave estrangeira |
-| `POST /api/items (nome duplicado)` | `409 Conflict` | `409 Conflict` | Violação de restrição única no Prisma |
-| `DELETE /api/items/1` | `204 No Content` | `204 No Content` | Remoção de recurso persistido |
+| **Carregar Coleção** | Solicita os dados à API, exibe indicador de carregamento (*loading*) e renderiza a tabela. | Indicador exibido e tabela preenchida corretamente com itens e respetivas categorias. | `200 OK` |
+| **Coleção Vazia / Filtro Sem Resultados** | Exibe mensagem informativa de ausência de registos sem mostrar erro técnico. | Apresenta banner informativo "Sem registos encontrados". | `200 OK` (Lista Vazia) |
+| **Criar Registo Válido** | Envia dados ao backend, limpa o formulário e atualiza a coleção imediatamente. | Registo criado com sucesso e adicionado à listagem sem necessidade de recarregar a página. | `201 Created` |
+| **Criar com Dados Inválidos** | Bloqueia a submissão no cliente e destaca os erros junto aos campos correspondentes. | Exibe mensagens de validação nos campos e previne o envio HTTP. | Validação Frontend |
+| **Editar Registo Existente** | Carrega dados no formulário, desativa edição do ID, submete e reflete atualização. | Form pré-preenchido, alteração guardada e dados confirmados pela API na tabela. | `200 OK` |
+| **Eliminar Registo** | Pede confirmação explícita em modal; após aceitação, elimina o registo. | Modal apresentado; após confirmação, o item é removido da vista. | `204 No Content` |
+| **Registo Inexistente** | Apresenta mensagem adequada informando que o recurso não foi localizado. | Exibe mensagem de erro amigável na interface ("Recurso não encontrado"). | `404 Not Found` |
+| **Erro de Validação / Conflito** | Mostra mensagem de erro devolvida pela API (ex.: nome duplicado) de forma legível. | Banner de erro exibe a mensagem de conflito devolvida pela API REST. | `409 Conflict` |
+| **API Indisponível / Erro de Rede** | Exibe mensagem clara de falha de ligação e disponibiliza botão de retry. | Apresenta alerta de falha de rede com opção "Tentar novamente". | Erro de Ligação (Status 0) |
+| **Responsividade (Mobile/Desktop)** | Layout adapta-se fluidamente entre ecrãs desktop e móveis estreitos (`< 860px`). | Elementos reorganizam-se verticalmente mantendo a operacionalidade completa. | Aprovado |
 
-## O uso da Inteligência Artificial
+---
 
-Gemini Google ajudou-me a configurar o git com o github, a estruturar o código do backend com o Prisma ORM e PostgreSQL, a adaptar o tratamento de erros e códigos de estado HTTP para a persistência, e a estruturar a documentação e tabela de testes
-- Testes Automatizados
-- Códigos de Estado HTTP
-- Tratamento de Erros e Validações
-- Tabela Pedido · Esperado · Obtido
-- Correção de escrita
-- Estrutura do repositório
+## 5. Limitações Conhecidas
+
+* **Autenticação e Autorização:** Não implementadas nesta fase (previsto para o TP5); todas as operações da API são públicas.
+* **Paginação:** A listagem de itens e categorias não possui paginação no servidor, carregando todos os registos existentes numa única requisição.
+
+---
+
+## 6. Utilização de Inteligência Artificial
+
+**Ferramenta:** Google Gemini
+**Finalidade:**
+* Apoio na estruturação da arquitetura baseada em componentes React no frontend.
+* Ajuda no desenvolvimento dos serviços de integração HTTP (`fetch`) e na gestão unificada dos 4 estados de pedido (*loading*, *success*, *empty*, *error*).
+* Auxílio na configuração de resolução de conflitos no Git e na formatação da documentação técnica e tabela de testes no `README.md`.
+
+**Validação:** Todos os componentes, rotas e cenários de erro gerados ou sugeridos pela IA foram devidamente testados, adaptados e validados localmente através do browser, Postman e consola de desenvolvimento.
