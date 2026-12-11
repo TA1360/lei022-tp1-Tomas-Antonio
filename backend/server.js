@@ -1,24 +1,52 @@
+require('dotenv').config();
 const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const rateLimit = require('express-rate-limit');
 const { PrismaClient } = require('@prisma/client');
+
+// Falha imediata (fail-fast) se segredos obrigatórios estiverem ausentes
+if (!process.env.DATABASE_URL || !process.env.JWT_SECRET) {
+    console.error('Erro de configuração: DATABASE_URL e JWT_SECRET são obrigatórios no ambiente.');
+    process.exit(1);
+}
+
+const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_EXPIRES_IN = '2h';
+const ALLOWED_ALGORITHMS = ['HS256'];
+const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://localhost:5173';
 
 const prisma = new PrismaClient();
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json());
+app.use(cors({
+    origin: ALLOWED_ORIGIN,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
 
-// Dados em memória (partilhados entre REST e GraphQL)
-let items = [
-    { id: 1, name: 'Caneta' },
-    { id: 2, name: 'Caderno' }
-];
+app.use(express.json({ limit: '10kb' }));
 
-let nextId = 3;
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+        sendError(res, 429, 'Demasiados pedidos', 'Excedeu o limite de tentativas. Tente novamente mais tarde.');
+    }
+});
 
 // Helper para formato de erro (RFC 9457)
 function sendError(res, status, title, detail) {
     res.setHeader('Content-Type', 'application/problem+json');
     return res.status(status).json({ status, title, detail });
+}
+
+function isValidEmail(email) {
+    return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 // Middleware para validar se o ID é um inteiro positivo
@@ -31,71 +59,244 @@ function validateId(req, res, next) {
     next();
 }
 
-// --- ENDPOINTS REST COM PRISMA (TP3) ---
+// Middleware de autenticação via Bearer JWT
+function authenticate(req, res, next) {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+        return sendError(res, 401, 'Não autenticado', 'Credencial de autenticação ausente ou inválida.');
+    }
 
-// GET /api/items (Coleção ou com filtro por name)
-app.get('/api/items', async (req, res) => {
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+        return sendError(res, 401, 'Não autenticado', 'Token ausente.');
+    }
+
     try {
-        const { name } = req.query;
-        let items;
-
-        if (name !== undefined) {
-            const searchTerm = name.trim();
-            if (!searchTerm) {
-                return res.json([]);
-            }
-            items = await prisma.item.findMany({
-                where: {
-                    name: {
-                        contains: searchTerm,
-                        mode: 'insensitive'
-                    }
-                },
-                include: { category: true } // Inclui a relação com a categoria
-            });
-        } else {
-            items = await prisma.item.findMany({
-                include: { category: true }
-            });
+        const payload = jwt.verify(token, JWT_SECRET, { algorithms: ALLOWED_ALGORITHMS });
+        const userId = Number(payload.sub);
+        if (!Number.isInteger(userId) || userId <= 0 || !payload.role) {
+            return sendError(res, 401, 'Token inválido', 'Claims do token inválidos.');
         }
 
-        res.json(items);
+        req.user = {
+            id: userId,
+            role: String(payload.role)
+        };
+        next();
+    } catch {
+        return sendError(res, 401, 'Não autenticado', 'Token inválido ou expirado.');
+    }
+}
+
+// Middleware de autorização por papel (RBAC)
+function authorize(...allowedRoles) {
+    return (req, res, next) => {
+        if (!req.user) {
+            return sendError(res, 401, 'Não autenticado', 'Autenticação obrigatória.');
+        }
+        if (!allowedRoles.includes(req.user.role)) {
+            return sendError(res, 403, 'Acesso proibido', 'Não tem permissão para executar esta operação.');
+        }
+        next();
+    };
+}
+
+// Projeção pública explícita (sem expor dados sensíveis de utilizadores)
+const publicItemSelect = {
+    id: true,
+    name: true,
+    categoryId: true,
+    createdAt: true,
+    category: {
+        select: {
+            id: true,
+            name: true
+        }
+    }
+};
+
+// --- AUTENTICAÇÃO ---
+
+app.post('/api/auth/register', authLimiter, async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
+
+        if (!isValidEmail(email)) {
+            return sendError(res, 400, 'Requisição Inválida', 'Forneça um endereço de email válido.');
+        }
+
+        if (typeof password !== 'string' || password.length < 8) {
+            return sendError(res, 400, 'Requisição Inválida', 'A palavra-passe deve ter pelo menos 8 caracteres.');
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const passwordHash = await bcrypt.hash(password, 12);
+
+        // Role é sempre atribuído no servidor como USER (nunca lido de req.body)
+        const user = await prisma.user.create({
+            data: {
+                email: normalizedEmail,
+                passwordHash,
+                role: 'USER'
+            },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true
+            }
+        });
+
+        return res.status(201).json(user);
     } catch (error) {
-        sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao consultar os itens na base de dados.');
+        if (error.code === 'P2002') {
+            return sendError(res, 409, 'Conflito', 'Já existe uma conta registada com esse email.');
+        }
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao registar o utilizador.');
     }
 });
 
-// GET /api/items/:id
+app.post('/api/auth/login', authLimiter, async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
+
+        if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+            return sendError(res, 400, 'Requisição Inválida', 'Email e palavra-passe são obrigatórios.');
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const user = await prisma.user.findUnique({
+            where: { email: normalizedEmail }
+        });
+
+        // Mensagem genérica para evitar enumeração de utilizadores
+        const genericInvalidMessage = 'Credenciais inválidas.';
+
+        if (!user) {
+            return sendError(res, 401, 'Não autenticado', genericInvalidMessage);
+        }
+
+        const passwordMatches = await bcrypt.compare(password, user.passwordHash);
+        if (!passwordMatches) {
+            return sendError(res, 401, 'Não autenticado', genericInvalidMessage);
+        }
+
+        const token = jwt.sign(
+            { sub: String(user.id), role: user.role },
+            JWT_SECRET,
+            { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN }
+        );
+
+        return res.json({
+            token,
+            tokenType: 'Bearer',
+            expiresIn: JWT_EXPIRES_IN,
+            user: {
+                id: user.id,
+                email: user.email,
+                role: user.role
+            }
+        });
+    } catch {
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro durante a autenticação.');
+    }
+});
+
+app.post('/api/auth/logout', authenticate, (req, res) => {
+    // Em autenticação stateless com JWT, o logout invalida o token no cliente;
+    // este endpoint confirma o encerramento da sessão autenticada sem expor dados sensíveis.
+    return res.status(200).json({ message: 'Sessão encerrada com sucesso.' });
+});
+
+// --- ENDPOINTS PÚBLICOS DE CONSULTA ---
+
+// GET /api/items (Público, com paginação com limite máximo e projeção explícita)
+app.get('/api/items', async (req, res) => {
+    try {
+        const { name } = req.query;
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const rawLimit = parseInt(req.query.limit, 10) || 20;
+        const limit = Math.min(Math.max(rawLimit, 1), 50); // teto máximo de 50 resultados
+        const skip = (page - 1) * limit;
+
+        const where = {};
+        if (name !== undefined) {
+            const searchTerm = String(name).trim();
+            if (!searchTerm) {
+                return res.json([]);
+            }
+            where.name = {
+                contains: searchTerm,
+                mode: 'insensitive'
+            };
+        }
+
+        const items = await prisma.item.findMany({
+            where,
+            select: publicItemSelect,
+            orderBy: { id: 'asc' },
+            skip,
+            take: limit
+        });
+
+        return res.json(items);
+    } catch {
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao consultar os itens na base de dados.');
+    }
+});
+
+// GET /api/items/:id (Público, com projeção explícita)
 app.get('/api/items/:id', validateId, async (req, res) => {
     try {
         const item = await prisma.item.findUnique({
             where: { id: req.itemId },
-            include: { category: true }
+            select: publicItemSelect
         });
 
         if (!item) {
             return sendError(res, 404, 'Não encontrado', `Não existe item com id ${req.itemId}`);
         }
-        res.json(item);
-    } catch (error) {
-        sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao consultar o item.');
+        return res.json(item);
+    } catch {
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao consultar o item.');
     }
 });
 
-// POST /api/items (Com suporte a categoria e transação se necessário)
-app.post('/api/items', async (req, res) => {
+// GET /api/categories (Público, útil para popular o select de categorias no frontend)
+app.get('/api/categories', async (req, res) => {
     try {
-        const { name, categoryId } = req.body;
+        const categories = await prisma.category.findMany({
+            select: { id: true, name: true },
+            orderBy: { id: 'asc' }
+        });
+        return res.json(categories);
+    } catch {
+        return sendError(res, 500, 'Erro interno', 'Erro ao consultar categorias.');
+    }
+});
+
+// --- ENDPOINTS PROTEGIDOS (AUTENTICAÇÃO + OWNERSHIP / RBAC) ---
+
+// POST /api/items (Requer utilizador autenticado; ownerId vem sempre de req.user.id)
+app.post('/api/items', authenticate, async (req, res) => {
+    try {
+        const body = req.body || {};
+
+        // Allowlist explícita: rejeita campos privilegiados enviados pelo cliente
+        if ('role' in body || 'ownerId' in body || 'userId' in body || 'isAdmin' in body) {
+            return sendError(res, 400, 'Campos não permitidos', 'Não é permitido definir campos de propriedade ou privilégio.');
+        }
+
+        const { name, categoryId } = body;
 
         if (!name || typeof name !== 'string' || !name.trim()) {
-            return sendError(res, 400, 'Requisição Inválida', `O campo 'name' é obrigatório e deve ser um texto válido.`);
+            return sendError(res, 400, 'Requisição Inválida', "O campo 'name' é obrigatório e deve ser um texto válido.");
         }
 
-        if (!categoryId || typeof categoryId !== 'number') {
-            return sendError(res, 400, 'Requisição Inválida', `O campo 'categoryId' é obrigatório e deve ser um número.`);
+        if (typeof categoryId !== 'number' || !Number.isInteger(categoryId) || categoryId <= 0) {
+            return sendError(res, 400, 'Requisição Inválida', "O campo 'categoryId' é obrigatório e deve ser um inteiro positivo.");
         }
 
-        // Verifica se a categoria existe
         const categoryExists = await prisma.category.findUnique({
             where: { id: categoryId }
         });
@@ -104,87 +305,139 @@ app.post('/api/items', async (req, res) => {
             return sendError(res, 400, 'Categoria inválida', `A categoria com id ${categoryId} não existe.`);
         }
 
-        const cleanName = name.trim();
-
         const newItem = await prisma.item.create({
             data: {
-                name: cleanName,
-                categoryId: categoryId
+                name: name.trim(),
+                categoryId,
+                ownerId: req.user.id
             },
-            include: { category: true }
+            select: {
+                ...publicItemSelect,
+                ownerId: true
+            }
         });
 
-        res.status(201)
+        return res.status(201)
             .setHeader('Location', `/api/items/${newItem.id}`)
             .json(newItem);
     } catch (error) {
-        // Tratamento de violação de valor único (ex: nome do item duplicado)
         if (error.code === 'P2002') {
             return sendError(res, 409, 'Conflito', 'Já existe um item com esse nome.');
         }
-        sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao criar o item.');
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao criar o item.');
     }
 });
 
-// PUT /api/items/:id
-app.put('/api/items/:id', validateId, async (req, res) => {
+// PUT /api/items/:id (Requer autenticação + ownership ou ADMIN)
+app.put('/api/items/:id', authenticate, validateId, async (req, res) => {
     try {
-        const { name } = req.body;
+        const body = req.body || {};
 
-        if (!name || typeof name !== 'string' || !name.trim()) {
-            return sendError(res, 400, 'Requisição Inválida', `O campo 'name' é obrigatório e deve ser um texto válido.`);
+        if ('role' in body || 'ownerId' in body || 'userId' in body || 'isAdmin' in body) {
+            return sendError(res, 400, 'Campos não permitidos', 'Não é permitido alterar campos de propriedade ou privilégio.');
+        }
+
+        const existing = await prisma.item.findUnique({
+            where: { id: req.itemId }
+        });
+
+        if (!existing) {
+            return sendError(res, 404, 'Não encontrado', `Não existe item com id ${req.itemId}`);
+        }
+
+        if (req.user.role !== 'ADMIN' && existing.ownerId !== req.user.id) {
+            return sendError(res, 403, 'Acesso proibido', 'Apenas o proprietário do item ou um administrador pode editá-lo.');
+        }
+
+        const { name, categoryId } = body;
+        const updateData = {};
+
+        if (name !== undefined) {
+            if (typeof name !== 'string' || !name.trim()) {
+                return sendError(res, 400, 'Requisição Inválida', "O campo 'name' deve ser um texto válido.");
+            }
+            updateData.name = name.trim();
+        }
+
+        if (categoryId !== undefined) {
+            if (typeof categoryId !== 'number' || !Number.isInteger(categoryId) || categoryId <= 0) {
+                return sendError(res, 400, 'Requisição Inválida', "O campo 'categoryId' deve ser um inteiro positivo.");
+            }
+            const categoryExists = await prisma.category.findUnique({ where: { id: categoryId } });
+            if (!categoryExists) {
+                return sendError(res, 400, 'Categoria inválida', `A categoria com id ${categoryId} não existe.`);
+            }
+            updateData.categoryId = categoryId;
+        }
+
+        if (Object.keys(updateData).length === 0) {
+            return sendError(res, 400, 'Requisição Inválida', 'Indique pelo menos um campo válido para atualizar.');
         }
 
         const updatedItem = await prisma.item.update({
             where: { id: req.itemId },
-            data: { name: name.trim() },
-            include: { category: true }
+            data: updateData,
+            select: {
+                ...publicItemSelect,
+                ownerId: true
+            }
         });
 
-        res.json(updatedItem);
+        return res.json(updatedItem);
     } catch (error) {
-        // Registo não encontrado no Prisma
-        if (error.code === 'P2025') {
-            return sendError(res, 404, 'Não encontrado', `Não existe item com id ${req.itemId}`);
+        if (error.code === 'P2002') {
+            return sendError(res, 409, 'Conflito', 'Já existe um item com esse nome.');
         }
-        sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao atualizar o item.');
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao atualizar o item.');
     }
 });
 
-// DELETE /api/items/:id
-app.delete('/api/items/:id', validateId, async (req, res) => {
+// DELETE /api/items/:id (Requer autenticação + ownership ou ADMIN)
+app.delete('/api/items/:id', authenticate, validateId, async (req, res) => {
     try {
+        const existing = await prisma.item.findUnique({
+            where: { id: req.itemId }
+        });
+
+        if (!existing) {
+            return sendError(res, 404, 'Não encontrado', `Não existe item com id ${req.itemId}`);
+        }
+
+        if (req.user.role !== 'ADMIN' && existing.ownerId !== req.user.id) {
+            return sendError(res, 403, 'Acesso proibido', 'Apenas o proprietário do item ou um administrador pode eliminá-lo.');
+        }
+
         await prisma.item.delete({
             where: { id: req.itemId }
         });
 
-        res.status(204).send();
-    } catch (error) {
-        if (error.code === 'P2025') {
-            return sendError(res, 404, 'Não encontrado', `Não existe item com id ${req.itemId}`);
-        }
-        sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao remover o item.');
+        return res.status(204).send();
+    } catch {
+        return sendError(res, 500, 'Erro interno', 'Ocorreu um erro ao remover o item.');
     }
 });
 
-// --- ROTA EXTRA PARA CRIAR CATEGORIAS (Útil para testar relações) ---
-app.post('/api/categories', async (req, res) => {
+// POST /api/categories (Operação administrativa: apenas ADMIN)
+app.post('/api/categories', authenticate, authorize('ADMIN'), async (req, res) => {
     try {
-        const { name } = req.body;
-        if (!name || !name.trim()) {
+        const body = req.body || {};
+        const { name } = body;
+
+        if (!name || typeof name !== 'string' || !name.trim()) {
             return sendError(res, 400, 'Requisição Inválida', "O campo 'name' da categoria é obrigatório.");
         }
 
         const newCategory = await prisma.category.create({
-            data: { name: name.trim() }
+            data: { name: name.trim() },
+            select: { id: true, name: true }
         });
 
-        res.status(201).json(newCategory);
+        return res.status(201).json(newCategory);
     } catch (error) {
         if (error.code === 'P2002') {
             return sendError(res, 409, 'Conflito', 'Essa categoria já existe.');
         }
-        sendError(res, 500, 'Erro interno', 'Erro ao criar categoria.');
+        return sendError(res, 500, 'Erro interno', 'Erro ao criar categoria.');
     }
 });
 
@@ -194,5 +447,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`Servidor TP3 a correr em http://localhost:${PORT}`);
+    console.log(`Servidor TP5 a correr em http://localhost:${PORT}`);
 });

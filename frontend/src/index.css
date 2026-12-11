@@ -307,3 +307,31 @@ label {
     grid-template-columns: 1fr;
   }
 }
+
+.auth-card {
+  margin-bottom: 1.25rem;
+}
+
+.auth-active-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.role-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #e0e7ff;
+  color: #1e3a8a;
+}
+
+.auth-switch {
+  display: flex;
+  gap: 0.4rem;
+}
