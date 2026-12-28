@@ -1,0 +1,58 @@
+enum Role {
+  USER
+  ADMIN
+}
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+enum ExportFormat {
+  JSON
+  CSV
+}
+
+type Category {
+  id: Int!
+  name: String!
+}
+
+type Item {
+  id: Int!
+  name: String!
+  categoryId: Int!
+  createdAt: String!
+  category: Category!
+}
+
+type CatalogPage {
+  items: [Item!]!
+  categories: [Category!]!
+  totalItems: Int!
+}
+
+type Job {
+  id: Int!
+  type: String!
+  format: ExportFormat!
+  status: JobStatus!
+  resultCount: Int
+  artifact: String
+  errorMsg: String
+  ownerId: Int!
+  createdAt: String!
+  updatedAt: String!
+}
+
+type Query {
+  catalog(name: String, limit: Int = 20, offset: Int = 0): CatalogPage!
+  myItems: [Item!]!
+  job(id: Int!): Job
+}
+
+type Mutation {
+  requestExportJob(format: ExportFormat = JSON): Job!
+}

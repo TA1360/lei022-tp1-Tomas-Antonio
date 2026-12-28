@@ -4,13 +4,12 @@
 
 * **Estudante:** Tomás António
 * **Número de Estudante:** 240001360
-* **Domínio:** Gestão de Categorias e Itens de Inventário / Material
 
 ---
 
 ## 1. Tecnologias e Versões
 
-* **Node.js:** v23.8.0 (LTS)
+* **Node.js:** v23.8.0
 * **Frontend:** React + Vite
 * **Backend:** Node.js + Express
 * **Segurança:** `jsonwebtoken` (JWT HS256), `bcryptjs`, `cors`, `express-rate-limit`
@@ -47,7 +46,7 @@ Certifique-se de que o servidor PostgreSQL está em execução localmente na por
 
    ```env
    PORT=3000
-   DATABASE_URL="postgresql://postgres:sua_password@localhost:5432/lei022_tp3?schema=public"
+   DATABASE_URL="postgresql://postgres:sua_password@localhost:5432/lei022_tp5?schema=public"
    JWT_SECRET="substitui-por-um-segredo-forte-com-pelo-menos-32-caracteres"
    FRONTEND_ORIGIN="http://localhost:5173"
    ```
@@ -150,7 +149,7 @@ A aplicação utiliza **tokens stateless JWT (`jsonwebtoken`)** transportados no
 
 * **Causa raiz:** Aceitar propriedades arbitrárias de `req.body` no registo ou na criação/atualização de itens permitiria injetar campos privilegiados como `role`, `isAdmin` ou `ownerId`.
 * **Componente afetado:** Backend (`backend/server.js`, rotas `POST /api/auth/register`, `POST /api/items` e `PUT /api/items/:id`).
-* **Correção aplicada:** Utilização de allowlists explícitas de campos, rejeição com `400 Bad Request` caso sejam enviados campos privilegiados (`role`, `ownerId`, `userId`, `isAdmin`), atribuição fixa de `role: 'USER'` no registo e definição de `ownerId` a partir de `req.user.id`.
+* **Correção aplicada:** Utilização de allowlists explícitas de campos, rejeição com `400 Bad Request` de pedidos de itens que enviem campos privilegiados (`role`, `ownerId`, `userId`, `isAdmin`), atribuição fixa de `role: 'USER'` no registo e definição de `ownerId` a partir de `req.user.id`.
 * **Teste de validação:** Enviaram-se payloads com `"role": "ADMIN"` no registo e `"ownerId": 999` / `"isAdmin": true` na criação de itens, verificando `400 Bad Request` nos itens e manutenção de `role: "USER"` no registo.
 
 ---
@@ -181,7 +180,7 @@ A interface foi estruturada em componentes modulares e reutilizáveis para garan
 | **Criar categoria como `ADMIN` (`POST /api/categories`)** | `ADMIN` | Permite operação administrativa. | Categoria criada e listada na interface. | `201 Created` |
 | **Editar/eliminar item de outro utilizador** | Utilizador B (`USER`) | Impede alteração/remoção de recurso alheio (IDOR). | Bloqueado com feedback de acesso recusado. | `403 Forbidden` |
 | **Editar/eliminar o próprio item** | Utilizador A (`USER`) | Executa operação autorizada com sucesso. | Item atualizado ou removido e lista sincronizada. | `200 OK` / `204 No Content` |
-| **Mass Assignment (`role`, `ownerId`, `isAdmin`)** | `USER` | Rejeita ou ignora campos privilegiados sem elevar privilégios. | Rejeitado com `400` nos itens e `role: USER` no registo. | `400 Bad Request` |
+| **Mass Assignment (`role`, `ownerId`, `isAdmin`)** | `USER` | Rejeita (itens) ou ignora (registo) campos privilegiados, sem elevar privilégios. | Rejeitado com `400` nos itens e `role: USER` no registo. | `400 Bad Request` |
 | **Segredo ausente no arranque (`JWT_SECRET`)** | Sistema | Falha imediata controlada (*fail-fast*). | Processo encerra com erro de configuração. | Falha controlada |
 | **Regressão: listagem, filtro, detalhe e responsividade** | Anónimo / `USER` | Mantém consulta pública, filtro, detalhe e layout responsivo. | Funcionalidades e layout (`< 860px`) operacionais. | `200 OK` / Aprovado |
 
@@ -196,9 +195,15 @@ A interface foi estruturada em componentes modulares e reutilizáveis para garan
 
 ## 10. Utilização de Inteligência Artificial
 
-**Ferramenta:** Google Gemini **Finalidade:**
+**Ferramenta:** Google Gemini
+
+**Finalidade:**
 
 * Apoio na implementação de autenticação JWT, hashing com `bcryptjs`, middlewares `authenticate` e `authorize`, ownership (`ownerId`), allowlists contra *Mass Assignment* e integração na interface React.
 * Ajuda na análise das vulnerabilidades corrigidas, na tabela de testes e na redação desta documentação técnica.
+
+**Ferramenta:** Claude (Anthropic)
+
+**Finalidade:** Revisão da redação e da coerência deste README e preparação da defesa.
 
 **Validação:** Todo o código, migrações, regras de acesso e cenários de erro gerados ou sugeridos pela IA foram devidamente testados, adaptados e validados localmente através do browser, Postman, base de dados PostgreSQL e consola de desenvolvimento.
